@@ -1,0 +1,15 @@
+repository: https://github.com/FujiNetWIFI/fujinet-go-channelf
+description: FujiNet Go Channel F is a Fairchild Channel F for Android phones, tablets and TVs with a FujiNet built in. Browse network hosts from the console, boot cartridges over the network, and play others online, just as with real FujiNet hardware. The hand controller's knob is on the screen: one thumb tilts it, the other pushes, pulls and twists. Gamepads, TV remotes and keyboards work too, for two players. FujiNet programs need no BIOS; the console's own games need yours. No games are included; open your own cartridge files or boot them from a FujiNet host.
+summary: A Fairchild Channel F with a built-in FujiNet, for phones, tablets and TVs
+tags:
+    - retrocomputing
+    - fairchild-channel-f
+    - emulation
+    - emulator
+    - fujinet
+    - games
+    - retrogaming
+    - gaming
+license: GPL-3.0
+metadata_sources:
+    - github

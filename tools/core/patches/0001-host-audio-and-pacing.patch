@@ -1,0 +1,62 @@
+diff --git a/core/chf/host.c b/core/chf/host.c
+--- a/core/chf/host.c
++++ b/core/chf/host.c
+@@ -65,6 +65,13 @@ static pthread_mutex_t s_miss_lock = PTHREAD_MUTEX_INITIALIZER;
+ static unsigned s_missing;
+ static char s_missing_why[96];
+ 
++static chf_host_platform_t s_platform;
++
++void chf_host_set_platform(const chf_host_platform_t *platform)
++{
++    s_platform = *platform;
++}
++
+ /* ---- the run lock -----------------------------------------------------------
+  * The machine thread holds it while it runs a frame and lets go of it between
+  * frames (and while the debugger has the machine parked). Every other thread
+@@ -563,9 +570,22 @@ static void *machine_thread(void *arg)
+         chf_machine_run_frame(&s_machine);
+         missing_update(&s_machine);
+         frame_publish(s_machine.fb);
+-        audio_publish(s_machine.out, s_machine.out_frames);
++        if (s_platform.audio)
++            s_platform.audio(s_machine.out, s_machine.out_frames);
++        else
++            audio_publish(s_machine.out, s_machine.out_frames);
+         s_machine.out_frames = 0;
+         atomic_fetch_add(&s_frames, 1);
++        if (s_platform.pace)
++        {
++            /* the same frame boundary, but the inputs are taken after the
++             * wait: a frame less of lag */
++            pthread_mutex_unlock(&s_run_lock);
++            s_platform.pace(frame_ns);
++            run_lock_take();
++            inputs_take(&s_machine);
++            continue;
++        }
+         /* MAME's input ports update at the frame boundary */
+         inputs_take(&s_machine);
+ 
+diff --git a/core/chf/host.h b/core/chf/host.h
+--- a/core/chf/host.h
++++ b/core/chf/host.h
+@@ -70,6 +70,17 @@ void chf_host_stop(void);
+ bool chf_host_is_running(void);
+ const char *chf_host_last_error(void);
+ 
++/* What the app does instead of the ring and the clock here. `audio` takes each
++ * frame's samples (interleaved stereo at 48 kHz) and `pace` waits until the
++ * next frame is due (a frame lasts frame_ns); both are called on the machine's
++ * thread at the end of a frame's work, `pace` with the run lock let go. NULL is
++ * the host's own. Set before chf_host_start. */
++typedef struct {
++    void (*audio)(const float *frames, int count);
++    void (*pace)(long frame_ns);
++} chf_host_platform_t;
++void chf_host_set_platform(const chf_host_platform_t *platform);
++
+ /* Pause: the machine thread parks between frames and the audio goes silent
+  * (the session's pause; the debugger's own stop is separate). */
+ void chf_host_set_paused(bool paused);

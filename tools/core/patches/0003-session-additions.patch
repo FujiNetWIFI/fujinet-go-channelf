@@ -1,0 +1,113 @@
+diff --git a/core/include/chfsession.h b/core/include/chfsession.h
+--- a/core/include/chfsession.h
++++ b/core/include/chfsession.h
+@@ -187,6 +187,21 @@ int  chfsession_reset_to_config(chfsession *s);
+ /* Eject: the same as Reset to CONFIG (there is no "no cartridge" state
+  * worth having on a FujiNet cartridge). */
+ int  chfsession_eject(chfsession *s);
++
++/* The app's own calls; none takes the machine's lock. The running image's
++ * CRC-32, 0 for CONFIG; whether it is CONFIG (0), a game (1) or a FujiNet app
++ * (2); whether the cartridge is connected to a FujiNet; the exact frame rate,
++ * 0 while stopped; and the replies the console waited for since the last call,
++ * with how many of them took more than 4 ms. */
++uint32_t chfsession_cart_crc(const chfsession *s);
++int      chfsession_cart_kind(const chfsession *s);
++int      chfsession_fujinet_link(const chfsession *s);
++double   chfsession_frame_hz(const chfsession *s);
++void     chfsession_cart_timing(const chfsession *s, unsigned *served, unsigned *late);
++/* The in-process FujiNet ended by itself, as its web page's Restart does; and
++ * its start again, under the running console. 0, or -1. */
++int      chfsession_fujinet_ended(const chfsession *s);
++int      chfsession_fujinet_restart(chfsession *s);
+ /* What the running configuration is missing, as a mask of CHF_MISSING_*: the
+  * stand-in BIOS met a game (or a call into a BIOS routine it does not have).
+  * The frontends say "Import BIOS". Cleared by the next power cycle that fixes
+@@ -307,6 +322,9 @@ unsigned chfsession_buttons_held(chfsession *s, int port);
+  * bits it holds on `port`, ORed with the others. Pass 0 when the drag ends or
+  * the window loses the pointer. */
+ void chfsession_pointer_set(chfsession *s, int port, unsigned mask);
++/* The same for all of the console's buttons at once: bits 0-3 are TIME, MODE,
++ * HOLD and START (CHF_KEY_*), bit 4 is RESET. */
++void chfsession_pointer_keys(chfsession *s, unsigned mask);
+ /* One notch of a twist from a mouse wheel or a trackpad: dir < 0
+  * counter-clockwise, > 0 clockwise; held for 6 frames, so a program that
+  * polls once a frame sees it. */
+diff --git a/core/src/input.c b/core/src/input.c
+--- a/core/src/input.c
++++ b/core/src/input.c
+@@ -222,6 +222,19 @@ void chfsession_pointer_set(chfsession *s, int port, unsigned mask)
+     pthread_mutex_unlock(&s->input_mtx);
+ }
+ 
++void chfsession_pointer_keys(chfsession *s, unsigned mask)
++{
++    if (!s->running)
++        mask = 0;
++    pthread_mutex_lock(&s->input_mtx);
++    for (int k = 0; k < CHF_KEY_COUNT; k++)
++        set_src(&s->key_src[k], SRC_POINTER, (mask >> k) & 1u);
++    push_keys_locked(s);
++    set_src(&s->sw_src[CHF_SW_RESET], SRC_POINTER, (mask >> CHF_KEY_COUNT) & 1u);
++    push_reset_locked(s);
++    pthread_mutex_unlock(&s->input_mtx);
++}
++
+ int chfsession_key_held(chfsession *s, int key)
+ {
+     int held;
+diff --git a/core/src/session.c b/core/src/session.c
+--- a/core/src/session.c
++++ b/core/src/session.c
+@@ -492,6 +492,7 @@ static int host_up(struct chfsession *s, const char *cart_path)
+     } else {
+         s->run_machine = s->opts.machine;
+         s->run_game = cart && !ci.app;
++        s->run_crc = s->run_game ? chf_crc32(cart, cart_len) : 0;
+         s->run_bios = bios_id;
+         s->refused_bios = 0;
+         input_after_power_cycle(s);
+@@ -954,6 +955,32 @@ int chfsession_cart_link_up(chfsession *s)
+     return st.link_up ? 1 : 0;
+ }
+ 
++int chfsession_fujinet_link(const chfsession *s)
++{
++    return s->running && !s->run_game && chf_cart_link();
++}
++
++uint32_t chfsession_cart_crc(const chfsession *s)
++{
++    return !s->running ? 0 : s->run_game ? s->run_crc : chf_cart_crc();
++}
++
++int chfsession_cart_kind(const chfsession *s)
++{
++    return !s->running ? CHF_IMAGE_CONFIG : s->run_game ? CHF_IMAGE_GAME : chf_cart_kind();
++}
++
++void chfsession_cart_timing(const chfsession *s, unsigned *served, unsigned *late)
++{
++    (void)s;
++    chf_cart_timing(served, late);
++}
++
++double chfsession_frame_hz(const chfsession *s)
++{
++    return s->running ? chf_host_frame_rate() : 0.0;
++}
++
+ int chfsession_cart_status(chfsession *s, char *dst, int dstsz)
+ {
+     chf_cart_status_t st;
+diff --git a/core/src/session_internal.h b/core/src/session_internal.h
+--- a/core/src/session_internal.h
++++ b/core/src/session_internal.h
+@@ -64,6 +64,7 @@ struct chfsession {
+     int run_machine;                   /* chf_machine the host was started with */
+     int run_game;                      /* the slot holds a game's own cartridge
+                                         * (a mapper), not the FujiNet cartridge */
++    uint32_t run_crc;                  /* ... and that game's CRC-32 */
+     int run_bios;                      /* CHF_ROM_SL31253 / _SL90025, -1: the stand-in */
+     int refused_bios;                  /* a game was refused for want of the BIOS
+                                         * (cleared by the next power cycle) */

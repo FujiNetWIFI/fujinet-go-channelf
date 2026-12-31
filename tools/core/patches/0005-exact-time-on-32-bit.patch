@@ -1,0 +1,90 @@
+diff --git a/core/chf/machine.c b/core/chf/machine.c
+--- a/core/chf/machine.c
++++ b/core/chf/machine.c
+@@ -14,6 +14,7 @@
+ #include <stdlib.h>
+ 
+ #include "chf_internal.h"
++#include "wide.h"
+ 
+ #define ATTOS_PER_SEC UINT64_C(1000000000000000000)
+ 
+@@ -51,7 +52,7 @@ static uint64_t mul_div(uint64_t a, uint64_t b, uint64_t c)
+ #ifdef __SIZEOF_INT128__
+     return (uint64_t)(((cf_u128)a * b) / c);
+ #else
+-    return (uint64_t)((long double)a * (long double)b / (long double)c);
++    return wide_mul_div(a, b, c, NULL);
+ #endif
+ }
+ 
+@@ -62,7 +63,7 @@ static uint64_t cycles_to_ticks(uint64_t cycles, uint64_t cycle_as, uint32_t rat
+ #ifdef __SIZEOF_INT128__
+     return (uint64_t)(((cf_u128)cycles * cycle_as * rate) / ATTOS_PER_SEC);
+ #else
+-    return (uint64_t)((long double)cycles * (long double)cycle_as * (long double)rate / 1e18L);
++    return wide_mul_div(cycles, cycle_as * rate, ATTOS_PER_SEC, NULL);
+ #endif
+ }
+ 
+@@ -74,11 +75,7 @@ void chf_machine_time(const chf_machine_t *m, uint64_t *sec, uint64_t *attos)
+     *sec = (uint64_t)(a / ATTOS_PER_SEC);
+     *attos = (uint64_t)(a % ATTOS_PER_SEC);
+ #else
+-    const long double a = (long double)m->cpu.cycles * (long double)m->cycle_as;
+-    const long double s = a / 1e18L;
+-
+-    *sec = (uint64_t)s;
+-    *attos = (uint64_t)(a - (long double)*sec * 1e18L);
++    *sec = wide_mul_div(m->cpu.cycles, m->cycle_as, ATTOS_PER_SEC, attos);
+ #endif
+ }
+ 
+diff --git a/core/chf/wide.h b/core/chf/wide.h
+new file mode 100644
+--- /dev/null
++++ b/core/chf/wide.h
+@@ -0,0 +1,43 @@
++/* wide.h -- floor(a * b / c) with the whole 128-bit product, for the machine's
++ * attoseconds on a compiler that has no 128-bit type (32-bit ARM): in floating
++ * point a frame or a sample now and then falls a CPU clock to the other side.
++ *
++ * Copyright (C) 2026 Thomas Cherryhomes
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++#ifndef CHF_WIDE_H
++#define CHF_WIDE_H
++
++#include <stdint.h>
++
++/* The quotient must fit 64 bits and c must be under 2^63. */
++static inline uint64_t wide_mul_div(uint64_t a, uint64_t b, uint64_t c, uint64_t *rem)
++{
++#ifdef __SIZEOF_INT128__
++    const unsigned __int128 p = (unsigned __int128)a * b;
++
++    if (rem)
++        *rem = (uint64_t)(p % c);
++    return (uint64_t)(p / c);
++#else
++    const uint64_t al = (uint32_t)a, ah = a >> 32, bl = (uint32_t)b, bh = b >> 32;
++    const uint64_t ll = al * bl, lh = al * bh, hl = ah * bl;
++    const uint64_t mid = (ll >> 32) + (uint32_t)lh + (uint32_t)hl;
++    uint64_t lo = mid << 32 | (uint32_t)ll;
++    uint64_t hi = ah * bh + (lh >> 32) + (hl >> 32) + (mid >> 32);
++
++    for (int i = 0; i < 64; i++) {
++        hi = hi << 1 | lo >> 63;
++        lo <<= 1;
++        if (hi >= c) {
++            hi -= c;
++            lo |= 1;
++        }
++    }
++    if (rem)
++        *rem = hi;
++    return lo;
++#endif
++}
++
++#endif /* CHF_WIDE_H */
